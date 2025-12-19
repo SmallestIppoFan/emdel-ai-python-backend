@@ -13,6 +13,12 @@ class Clinic(BaseModel):
     working_hours: Optional[str] = Field(None, description="Время работы")
 
 
+class Analysis(BaseModel):
+    """Модель анализа"""
+    name: str = Field(..., description="Название анализа")
+    description: Optional[str] = Field(None, description="Описание анализа или зачем он нужен")
+
+
 class ChatMessage(BaseModel):
     """Модель сообщения в чате (соответствует структуре мобильного приложения)"""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="UUID сообщения")
@@ -20,6 +26,7 @@ class ChatMessage(BaseModel):
     isFromUser: bool = Field(..., description="От пользователя ли сообщение")
     timestamp: int = Field(default_factory=lambda: int(datetime.now().timestamp() * 1000), description="Время в миллисекундах")
     clinics: Optional[List[Clinic]] = Field(None, description="Список найденных клиник (если есть)")
+    analyses: Optional[List[Analysis]] = Field(None, description="Список рекомендуемых анализов (если есть)")
 
     class Config:
         json_schema_extra = {

@@ -15,11 +15,20 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY)
 async def generate_ai_response_with_history(
     user_message: str, 
     history: List[ChatMessage], 
-    user_id: str
+    user_id: str,
+    clinics_found: bool = False,
+    specialist: str = None
 ) -> str:
     """
     Генерация ответа AI с учетом истории разговора
     Оптимизировано для экономии токенов
+    
+    Args:
+        user_message: Сообщение пользователя
+        history: История сообщений
+        user_id: ID пользователя
+        clinics_found: Флаг, что клиники найдены и нужно предложить анализы
+        specialist: Название специалиста (для контекста при предложении анализов)
     """
     try:
         # Подготавливаем историю для OpenAI API
@@ -35,8 +44,14 @@ async def generate_ai_response_with_history(
             role = "user" if msg.isFromUser else "assistant"
             messages.append({"role": role, "content": msg.text})
         
+        # Если клиники найдены, добавляем контекст для предложения анализов
+        if clinics_found and specialist:
+            user_message_with_context = f"{user_message}\n\n[ВАЖНО: Система уже нашла клиники с {specialist}. Сразу предложи анализы для этого специалиста в том же ответе!]"
+        else:
+            user_message_with_context = user_message
+        
         # Добавляем текущее сообщение пользователя (последнее в history)
-        messages.append({"role": "user", "content": user_message})
+        messages.append({"role": "user", "content": user_message_with_context})
         
         # Вызываем OpenAI API
         response = openai_client.chat.completions.create(
@@ -53,4 +68,5 @@ async def generate_ai_response_with_history(
         # В случае ошибки возвращаем fallback ответ
         logger.error(f"Ошибка при обращении к OpenAI API: {e}")
         return "Извините, произошла ошибка при обработке вашего сообщения. Пожалуйста, попробуйте еще раз."
+
 

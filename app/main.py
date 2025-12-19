@@ -7,13 +7,14 @@ import uvicorn
 import uuid
 import logging
 
-from app.models import ChatMessage, ChatMessageRequest
+from app.models import ChatMessage, ChatMessageRequest, Analysis
 from app.config import TWO_GIS_KEY
 from app.services.openai_service import generate_ai_response_with_history
 from app.services.twogis_service import search_clinics_with_specialist_in_2gis
 from app.utils.extractors import (
     extract_specialist_from_response,
     extract_city_from_response,
+    extract_analyses_from_response,
     remove_markers_from_response
 )
 
@@ -93,43 +94,77 @@ async def chat(message: ChatMessageRequest):
     # Добавляем сообщение пользователя в историю
     user_history.append(user_message)
     
+    # Извлекаем специалиста из предыдущего ответа (если есть) или будем извлекать из нового
+    # Сначала проверяем историю на наличие специалиста
+    specialist_from_history = None
+    if user_history:
+        for msg in reversed(user_history):
+            if not msg.isFromUser:
+                specialist_from_history = extract_specialist_from_response(msg.text)
+                if specialist_from_history:
+                    break
+    
     # Генерируем ответ AI с учетом истории
-    ai_response_text = await generate_ai_response_with_history(message.text, user_history, user_id)
+    # Если специалист уже известен из истории и город известен, сначала найдем клиники
+    user_city = user_cities.get(user_id)
+    clinics_list = []
+    
+    if specialist_from_history and user_city and TWO_GIS_KEY:
+        # Специалист и город уже известны - сначала ищем клиники
+        logger.info(f"Специалист {specialist_from_history} и город {user_city} известны - сначала ищу клиники")
+        clinics_list = await search_clinics_with_specialist_in_2gis(specialist_from_history, user_city)
+    
+    # Генерируем ответ AI, передавая информацию о найденных клиниках
+    ai_response_text = await generate_ai_response_with_history(
+        message.text, 
+        user_history, 
+        user_id,
+        clinics_found=len(clinics_list) > 0,
+        specialist=specialist_from_history
+    )
     
     # Логируем полный ответ ИИ для отладки
     logger.info(f"Полный ответ ИИ: {ai_response_text}")
     
-    # Извлекаем специалиста из ответа ИИ
-    specialist = extract_specialist_from_response(ai_response_text)
+    # Извлекаем специалиста из ответа ИИ (если еще не извлечен)
+    specialist = extract_specialist_from_response(ai_response_text) or specialist_from_history
     
     # Извлекаем город из ответа ИИ (ИИ сам должен определить город из контекста)
     city = extract_city_from_response(ai_response_text)
     if city:
         user_cities[user_id] = city
+        user_city = city
         logger.info(f"ИИ определил город пользователя {user_id}: {city}")
     else:
         logger.info(f"Город не определен ИИ из ответа для пользователя {user_id}")
     
-    # Получаем сохраненный город пользователя
-    user_city = user_cities.get(user_id)
-    
-    # Если специалист найден и город известен, автоматически ищем клиники в 2GIS
-    # Также проверяем, не просит ли пользователь список клиник
-    clinics_list = []
-    user_wants_clinics = any(word in message.text.lower() for word in ["список", "клиник", "показать", "найти", "где", "дай"])
-    
-    if specialist and user_city and TWO_GIS_KEY:
-        # Автоматически ищем клиники, если специалист и город известны
+    # Если специалист найден в ответе и город известен, но клиники еще не найдены, ищем их
+    if specialist and user_city and TWO_GIS_KEY and not clinics_list:
         logger.info(f"Найден специалист: {specialist}, город: {user_city} - запускаю поиск клиник")
         clinics_list = await search_clinics_with_specialist_in_2gis(specialist, user_city)
+        
+        # Если клиники найдены после генерации ответа, перегенерируем ответ с предложением анализов
+        if clinics_list:
+            logger.info(f"Клиники найдены после генерации ответа - перегенерирую ответ с предложением анализов")
+            ai_response_text = await generate_ai_response_with_history(
+                message.text,
+                user_history,
+                user_id,
+                clinics_found=True,
+                specialist=specialist
+            )
+            logger.info(f"Перегенерированный ответ ИИ: {ai_response_text}")
     elif specialist and not user_city:
         logger.info(f"Найден специалист: {specialist}, но город еще не известен - ждем ответа пользователя")
-    elif user_wants_clinics and specialist and user_city and TWO_GIS_KEY:
-        # Если пользователь просит список, но клиники еще не найдены (fallback)
-        logger.info(f"Пользователь просит список клиник - запускаю поиск")
-        clinics_list = await search_clinics_with_specialist_in_2gis(specialist, user_city)
     
-    # Создаем ответ AI (убираем маркеры специалиста и города из текста для пользователя)
+    # Извлекаем анализы из ответа ИИ
+    analyses_list = []
+    analyses_names = extract_analyses_from_response(ai_response_text)
+    if analyses_names:
+        analyses_list = [Analysis(name=name) for name in analyses_names]
+        logger.info(f"ИИ предложил анализы: {[a.name for a in analyses_list]}")
+    
+    # Создаем ответ AI (убираем маркеры специалиста, города и анализов из текста для пользователя)
     ai_response_clean = remove_markers_from_response(ai_response_text)
     ai_timestamp = int(datetime.now().timestamp() * 1000)
     ai_message = ChatMessage(
@@ -137,7 +172,8 @@ async def chat(message: ChatMessageRequest):
         text=ai_response_clean,
         isFromUser=False,
         timestamp=ai_timestamp,
-        clinics=clinics_list if clinics_list else None
+        clinics=clinics_list if clinics_list else None,
+        analyses=analyses_list if analyses_list else None
     )
     
     # Добавляем ответ AI в историю

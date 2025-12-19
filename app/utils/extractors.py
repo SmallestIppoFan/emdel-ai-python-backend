@@ -1,7 +1,7 @@
 """Утилиты для извлечения данных из ответов ИИ"""
 import re
 import logging
-from typing import Optional
+from typing import Optional, List
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +39,27 @@ def extract_city_from_response(response_text: str) -> Optional[str]:
     return None
 
 
+def extract_analyses_from_response(response_text: str) -> Optional[List[str]]:
+    """
+    Извлекает список анализов из ответа ИИ
+    Ищет паттерн [АНАЛИЗЫ: анализ1; анализ2; анализ3]
+    """
+    pattern = r'\[АНАЛИЗЫ:\s*([^\]]+)\]'
+    match = re.search(pattern, response_text, re.IGNORECASE)
+    
+    if match:
+        analyses_str = match.group(1).strip()
+        # Разделяем анализы по точке с запятой
+        analyses_list = [a.strip() for a in analyses_str.split(';') if a.strip()]
+        logger.info(f"Извлечены анализы из ответа ИИ: {analyses_list}")
+        return analyses_list
+    
+    return None
+
+
 def remove_markers_from_response(response_text: str) -> str:
     """
-    Удаляет маркеры специалиста и города из текста ответа для пользователя
+    Удаляет маркеры специалиста, города и анализов из текста ответа для пользователя
     """
     # Удаляем маркер специалиста
     pattern_specialist = r'\[СПЕЦИАЛИСТ:[^\]]+\]'
@@ -50,6 +68,10 @@ def remove_markers_from_response(response_text: str) -> str:
     # Удаляем маркер города
     pattern_city = r'\[ГОРОД:[^\]]+\]'
     cleaned_text = re.sub(pattern_city, '', cleaned_text, flags=re.IGNORECASE)
+    
+    # Удаляем маркер анализов
+    pattern_analyses = r'\[АНАЛИЗЫ:[^\]]+\]'
+    cleaned_text = re.sub(pattern_analyses, '', cleaned_text, flags=re.IGNORECASE)
     
     return cleaned_text.strip()
 
